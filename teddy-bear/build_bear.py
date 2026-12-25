@@ -513,7 +513,7 @@ def make_plush(mat, coll):
         verts = verts - (inward if inward is not None else 0) * (seam * depth)[:, None]
         parts[name] = add(name, verts, faces, mat, coll, 2, pile=1 - .8 * seam, **attrs)
 
-    d, f = cube_sphere(22, .03)
+    d, f = cube_sphere(22, .02)
     x, y, z = d.T
     r = np.hypot(x, y)
     p = d * (squircle(x, y, 2.4) * r)[:, None] ** np.array([1, 1, 0])
@@ -635,7 +635,7 @@ def make_patches(mat, plush, sewn, detail):
 
     def heart(a):
         t = np.pi / 2 - a
-        return np.stack([.365 * np.sin(t) ** 3, .0232 * (13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t) - np.cos(4 * t)) + .045], 1)
+        return np.stack([.382 * np.sin(t) ** 3, .0232 * (13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t) - np.cos(4 * t)) + .045], 1)
     out['Heart'] = patch('Heart', [(0, .115), (.25, .112), (.48, .098), (.64, .074), (.71, .052), (.745, .036), (.78, .05), (.83, .07),
         (.89, .072), (.95, .056), (.99, .03), (1, 0), (.98, -.015), (.5, -.01), (0, -.01)], heart, fr, mat['Heart Felt'], detail, m=96)
     fr.hit = surface(out['Heart'], plush['Body'])
@@ -676,10 +676,10 @@ def make_bow(mat, plush, detail):
         m.levels = m.render_levels = 2
         out[name] = o
 
-    # neck band
+    # neck band. Its lower edge flares over the shoulders at the back, clear of the seam's groove
     a, v = np.linspace(-np.pi, np.pi, 121)[:, None], np.linspace(-1, 1, 9)[None]
-    r = 1.05 + .07 * (1 - v ** 4) + .008 * np.sin(9 * a + 2 * v) + .006 * np.sin(23 * a - 3 * v)
-    band = np.stack(np.broadcast_arrays(.98 * r * np.sin(a), r * np.cos(a) * np.where(np.cos(a) > 0, .92, 1), 2.515 + .04 * np.sin(a) ** 2 - .05 * np.cos(a).clip(0) + .18 * v + .01 * np.sin(5 * a)), -1)
+    r = 1.05 + .07 * (1 - v ** 4) + .12 * np.cos(a).clip(0) * v.clip(None, 0) ** 2 + .008 * np.sin(9 * a + 2 * v) + .006 * np.sin(23 * a - 3 * v)
+    band = np.stack(np.broadcast_arrays(.98 * r * np.sin(a), r * np.cos(a) * np.where(np.cos(a) > 0, .92, 1), 2.515 + .04 * np.sin(a) ** 2 - .02 * np.cos(a).clip(0) + .18 * v + .01 * np.sin(5 * a)), -1)
     ribbon('Neck Ribbon', rest_on(band, .04, plush['Body'], plush['Arm L'], plush['Arm R']), a * .95, v * .31)  # the full ribbon, gathered
 
     # loops: out along the front, round the fold, back along the chest. Columns: x, y, height, width
@@ -701,7 +701,7 @@ def make_bow(mat, plush, detail):
 
     # tails, draped over the belly
     body = surface(plush['Body'])
-    for side, tag, a, b, w0, w1, slant, notch in ((1, 'L', (.05, 2.42), (.93, 1.81), .17, .28, .013, .035), (-1, 'R', (-.05, 2.42), (-.775, 1.795), .17, .42, .03, .0)):
+    for side, tag, a, b, w0, w1, slant, notch in ((1, 'L', (.05, 2.42), (.91, 1.764), .17, .25, .017, .035), (-1, 'R', (-.05, 2.42), (-.775, 1.74), .25, .34, .06, .0)):
         a, b = np.array(a), np.array(b)
         length = np.linalg.norm(b - a)
         t = (b - a) / length
@@ -711,11 +711,11 @@ def make_bow(mat, plush, detail):
         for i, ui in enumerate(u):
             for j, vj in enumerate(v):
                 run = ui * (length + slant * vj - notch * (1 - abs(vj)))
-                xz = a + t * run + s * (vj * (w0 + (w1 - w0) * smooth(0, .8, ui)) / 2 - .05 * math.sin(math.pi * ui))
+                xz = a + t * run + s * vj * (w0 + (w1 - w0) * ui) / 2
                 at, normal = body((xz[0], -5, xz[1]), (0, 1, 0))
                 lift = .065 + .02 * math.sin(7 * ui + side) + .16 * ui ** 2 + .035 * (1 - ui) ** 2 * math.cos(2 * math.pi * vj) + .1 * (1 - ui) ** 3
                 p[i, j] = at + (normal * .3 + (0, -.7, 0)) * (lift + .008 * math.sin(4 * vj + 5 * ui))
-        ribbon(f'Bow Tail {tag}', p, u[:, None] * length * .62 / w1, v[None] * .31)
+        ribbon(f'Bow Tail {tag}', p, u[:, None] * length, v[None] * .31)
 
     d, f = cube_sphere(8)
     p = d * (1 + .12 * np.sin(2 * np.arctan2(d[:, 2], d[:, 0])) ** 2 * np.hypot(d[:, 0], d[:, 2]) ** 2)[:, None] * (.15, .13, .19) + (0, -1.20, 2.49)
@@ -724,7 +724,7 @@ def make_bow(mat, plush, detail):
     # button: turned on a lathe, then drilled
     def face(p):  # button space (x right, y up, z out) -> bear, tilted to follow the chest
         return p @ np.array(Matrix.Rotation(math.radians(84), 3, 'X')).T + (0, -1.38, 2.49)
-    profile = [(.0, .0), (.10, .0), (.158, .0), (.170, .006), (.182, .034), (.200, .052), (.226, .052), (.248, .036), (.26, .008), (.26, -.014),
+    profile = [(.0, .0), (.10, .0), (.186, .0), (.197, .006), (.206, .034), (.218, .050), (.236, .052), (.251, .038), (.26, .010), (.26, -.014),
                (.248, -.034), (.225, -.045), (.1, -.045), (0, -.045)]
     a = np.linspace(0, 2 * np.pi, 64, endpoint=False)
     lathe = lambda prof, at=(0, 0): np.array([(*at, prof[0][1])] + [(at[0] + r * np.cos(t), at[1] + r * np.sin(t), h) for r, h in prof[1:-1] for t in a] + [(*at, prof[-1][1])])
