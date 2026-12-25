@@ -1,10 +1,10 @@
-"""Writes TeddyBear.fbx: teddy_bear.blend as a light model that Roblox Studio can import.
+"""Writes GrandmasTeddySit.fbx: teddy_bear.blend as one light mesh, ready for the plushie shop in Roblox.
 
     blender --background --python export_roblox.py      (or `python export_roblox.py` with the bpy module)
 
 Studio takes neither hair nor Blender materials, and allows 20,000 triangles and one material per mesh. So each
-part becomes a simple mesh with the fur, stitches and gingham baked into colour, normal and roughness textures.
-1 unit = 1 stud, and the bear faces Roblox's front (-Z). Takes about ten minutes on four processor cores.
+piece becomes a simple shape with the fur, stitches and gingham baked into colour, normal and roughness textures.
+The figure is 1.9 studs tall and faces -Z in Studio, like every plushie on the shelf. Takes about five minutes.
 """
 import math
 import os
@@ -14,33 +14,35 @@ import tempfile
 import bpy  # before bmesh, which comes with it
 import bmesh
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(HERE)
-from build_bear import Nodes, add, cube_sphere, material, polar_faces, strip_faces, unit
+from build_bear import Nodes, add, cube_sphere, join, material, polar_faces, resample, strip_faces, unit
 
-OUT = os.path.join(HERE, 'TeddyBear.fbx')
-GAIN = 1.75  # lifts the textures from plain white light to how bright the bear looks in its studio
-PASSES = {'alone': 4, 'together': 4, 'colour': 32, 'normal': 32, 'roughness': 32}  # samples: light is smoothed afterwards, so it needs few
+NAME = 'GrandmasTeddySit'
+OUT = os.path.join(HERE, NAME + '.fbx')
+HEIGHT, SIZE = 1.9, 1024  # studs, and pixels along one side of the textures
+PASSES = {'light': 8, 'colour': 32, 'normal': 32, 'roughness': 32}  # samples: light is smoothed afterwards, so it needs few
 FUZZ = .02  # how much the fur thickens the bear
 SHELL = .1  # textures are taken looking down from this far up, clear of the fur and every stitch
+# the bear's own colours, each with the one that looks like it under the shop's lamps:
+# fur, cheek, muzzle, ear lining, belly, paw pad, nose, eye, button, heart, the bow's cream, pink and red, light thread, white
+SHOP = """a75d17 bb7940  d37e53 f38967  d5b080 f4c29b  d4ad7d f4bb92  d09854 f3a06b  dab483 f4bb91  402210 64432c  231815 35251b
+          ca8a48 f39860  862c24 a3554d  ceb29a f4b9a2  ae735a e38977  a84234 a65e4c  e5cbab fff0da  ffffff ffffff"""
+SIDES = 1, 1, .85, 1.3, 1, .6  # texture sharpness on the left, right, back, front, top and bottom of rounded shapes
 
-# name in Studio: (texture size, {piece: (mesh detail, extra texture sharpness, details painted onto it)})
-# detail: a number for rounded shapes, (points round the edge,) for flat ones, (rows, columns) for ribbons
-PARTS = {
-    'Head': (1024, {
-        'Head': (15, 1), 'Muzzle': (11, 1.2, 'Mouth'), 'Nose': (8, 2.2, 'Nose Stitches'), 'Eye L': (7, 2), 'Eye R': (7, 2),
-        'Ear L': (11, 1, 'Inner Ear L', 'Ear Stitches L'), 'Ear R': (11, 1, 'Inner Ear R', 'Ear Stitches R')}),
-    'Body': (1024, {
-        'Body': (15, 1, 'Belly Stitches'), 'Tail': (7, 1), 'Heart': ((36,), 1.5, 'Heart Stitches'), 'Neck Ribbon': ((41, 5), 1),
-        'Bow Loop L': ((37, 13), 1.3), 'Bow Loop R': ((37, 13), 1.3), 'Bow Tail L': ((12, 7), 1.3), 'Bow Tail R': ((12, 7), 1.3),
-        'Bow Knot': (6, 1.3), 'Button': ((32,), 2, 'Button Thread', 'Button Knot', 'Bow Knot')}),
-    'LeftArm': (512, {'Arm L': (9, 1)}),
-    'RightArm': (512, {'Arm R': (9, 1)}),
-    'LeftLeg': (512, {'Leg L': (11, 1, 'Paw Pad L', 'Paw Mend')}),
-    'RightLeg': (512, {'Leg R': (11, 1, 'Paw Pad R')}),
+# piece: (mesh detail, extra texture sharpness, details painted onto it)
+# detail: a number for rounded shapes (odd where a seam runs down the middle, or its groove would dent the outline),
+#         (points round the edge,) for flat ones, (rows, columns) for ribbons
+PIECES = {
+    'Head': (15, 1), 'Muzzle': (10, 1.2, 'Mouth'), 'Nose': (7, 2, 'Nose Stitches'), 'Eye L': (6, 2), 'Eye R': (6, 2),
+    'Ear L': (10, 1), 'Ear R': (10, 1), 'Inner Ear L': ((28,), 1.3, 'Ear Stitches L'), 'Inner Ear R': ((28,), 1.3, 'Ear Stitches R'),
+    'Body': (13, 1, 'Belly Stitches'), 'Tail': (6, 1), 'Heart': ((36,), 1.5, 'Heart Stitches'), 'Neck Ribbon': ((41, 5), 1),
+    'Bow Loop L': ((31, 11), 1.3), 'Bow Loop R': ((31, 11), 1.3), 'Bow Tail L': ((12, 7), 1.3), 'Bow Tail R': ((12, 7), 1.3),
+    'Bow Knot': (5, 1.3), 'Button': ((32,), 2, 'Button Thread', 'Button Knot', 'Bow Knot'),
+    'Arm L': (9, 1), 'Arm R': (9, 1), 'Leg L': (10, 1, 'Paw Pad L', 'Paw Mend'), 'Leg R': (10, 1, 'Paw Pad R'),
 }
 
 
@@ -52,27 +54,37 @@ def cut(a):
 
 
 def scan(o):
-    """Points of the finished shape, and a ray caster onto it."""
+    """Points of the finished shape, and a tree to find its surface with."""
     dg = bpy.context.evaluated_depsgraph_get()
-    tree = BVHTree.FromObject(o, dg)
-    return np.array([v.co for v in o.evaluated_get(dg).data.vertices]), lambda at, way: tree.ray_cast(Vector(at), Vector(way))[0]
+    return np.array([v.co for v in o.evaluated_get(dg).data.vertices]), BVHTree.FromObject(o, dg)
 
 
 def ball(o, n):
-    """A rounded shape as six n x n patches, found by looking in at it from all around."""
-    p, hit = scan(o)
+    """A rounded shape as six n x n patches: found by looking in at it from all around, then spread evenly over it."""
+    p, tree = scan(o)
     centre, reach = (p.min(0) + p.max(0)) / 2, np.ptp(p, 0) / 2
-    d, faces = cube_sphere(n)
-    p, faces = np.array([hit(centre + 3 * v, -v) for v in d * reach]), np.array(faces)
+    d, faces = cube_sphere(4 * n)
+    p = np.array([tree.ray_cast(Vector(centre + 3 * v), Vector(-v))[0] for v in d * reach])
+    grid = np.empty((6, 4 * n + 1, 4 * n + 1), int)
+    grid[:, :-1, :-1], grid[:, 1:, :-1], grid[:, 1:, 1:], grid[:, :-1, 1:] = np.moveaxis(np.reshape(faces, (6, 4 * n, 4 * n, 4)), 3, 0)
+    for _ in range(5):
+        for lines in (grid, grid.swapaxes(1, 2)):
+            for line in lines.reshape(-1, 4 * n + 1):
+                p[line] = resample(p[line], len(line))
+        p = np.array([tree.find_nearest(Vector(v))[0] for v in p])
+    used, grid = np.unique(grid[:, ::4, ::4], return_inverse=True)
+    grid = grid.reshape(6, n + 1, n + 1)
+    p, faces = p[used], np.stack([grid[:, :-1, :-1], grid[:, 1:, :-1], grid[:, 1:, 1:], grid[:, :-1, 1:]], -1).reshape(-1, 4)
     corners = p[faces].reshape(6, -1, 4, 3)
     cell = np.stack([np.linalg.norm(corners[:, :, k] - corners[:, :, 0], axis=-1).mean(1) for k in (1, 3)], 1)
-    grid = np.stack(np.divmod(np.array(strip_faces(n + 1, n + 1)), n + 1), -1)
-    return p, cut(faces), cut(np.concatenate([grid * size + (k * 9, 0) for k, size in enumerate(cell)]))
+    flat = np.stack(np.divmod(np.array(strip_faces(n + 1, n + 1)), n + 1), -1)
+    return p, cut(faces), cut(np.concatenate([flat * size for size in cell]))
 
 
 def disc(o, m):
     """A flat shape as rings around its middle, with the picture laid straight onto its face."""
-    p, hit = scan(o)
+    p, tree = scan(o)
+    hit = lambda at, way: tree.ray_cast(Vector(at), Vector(way))[0]
     out = np.linalg.svd(p - p.mean(0), full_matrices=False)[2][2]
     out = out * -np.sign(out[1])  # towards the front
     right = unit(np.cross((0, 0, 1), out))
@@ -115,13 +127,29 @@ def select(*objs):
     bpy.context.view_layer.objects.active = objs[0]
 
 
-def make_pieces(pieces, size, shell, coll):
-    """Low-poly stand-ins for the pieces of one part, in place on the bear, sharing one texture layout."""
-    out = []
-    for i, (name, (grid, zoom, *_)) in enumerate(pieces.items()):
+def visible(verts, faces, tree):
+    """Which triangles can be seen from somewhere around the bear."""
+    a, b, c = verts[faces].swapaxes(0, 1)
+    ways = [w for w in cube_sphere(2)[0] if w[2] > -.5]
+    return np.array([any(up @ w > .2 and not tree.ray_cast(Vector(p + up * .02), Vector(w))[0] for w in ways)
+                     for p, up in zip((a + b + c) / 3, unit(np.cross(b - a, c - a)))])
+
+
+def make_pieces(shell, coll):
+    """Low-poly stand-ins for the pieces, in place on the bear, sharing one texture layout."""
+    shapes, out = [], []
+    for name, (grid, *_) in PIECES.items():
         o = bpy.data.objects[name]
         verts, faces, uv = ball(o, grid) if isinstance(grid, int) else disc(o, *grid) if len(grid) == 1 else sheet(o, *grid)
-        low = add('Low ' + name, verts + np.array(o.matrix_world.translation), faces.tolist(), shell, coll)
+        shapes.append((verts + np.array(o.matrix_world.translation), faces, uv))
+    tree = BVHTree.FromPolygons(*join(*((verts, faces.tolist()) for verts, faces, _ in shapes)))
+    for i, (name, (verts, faces, uv)) in enumerate(zip(PIECES, shapes)):
+        grid, zoom, *_ = PIECES[name]
+        if isinstance(grid, int):  # what another piece covers gets hardly any texture
+            shown = visible(verts, faces, tree).reshape(6, -1).mean(1)
+            sharp = np.interp(shown, (.02, .12), (.3, 1)) * SIDES
+            uv = (uv.reshape(6, -1, 2) * sharp[:, None, None] + [[(k * 9, 0)] for k in range(6)]).reshape(uv.shape)
+        low = add('Low ' + name, verts, faces.tolist(), shell, coll)
         if 'Fur ' + name in bpy.data.objects:
             low.data.vertices.foreach_set('co', np.ravel([v.co + n.vector * FUZZ for v, n in zip(low.data.vertices, low.data.vertex_normals)]))
         low.data.uv_layers.new(name='UVMap').uv.foreach_set('vector', (uv * zoom + (0, i * 30)).ravel())
@@ -132,26 +160,26 @@ def make_pieces(pieces, size, shell, coll):
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.select_all(action='SELECT')
-    bpy.ops.uv.pack_islands(rotate_method='CARDINAL', shape_method='AABB', merge_overlap=True, margin_method='FRACTION', margin=6 / size)
+    bpy.ops.uv.pack_islands(rotate_method='CARDINAL', shape_method='AABB', merge_overlap=True, margin_method='FRACTION', margin=3 / SIZE)
     bpy.ops.object.mode_set(mode='OBJECT')
     return out
 
 
 # ------------------------------------------------------------------ textures
 
-def picture(size):
-    image = bpy.data.images.new('Bake', size, size, alpha=True, float_buffer=True)
+def picture():
+    image = bpy.data.images.new('Bake', SIZE, SIZE, alpha=True, float_buffer=True)
     image.generated_color = (0, 0, 0, 0)  # alpha marks what has been baked
     return image
 
 
 def pixels(image):
-    a = np.empty(4 * image.size[0] * image.size[1], 'f')
-    image.pixels.foreach_get(a)
-    return a.reshape(image.size[1], image.size[0], 4)
+    a = np.empty((SIZE, SIZE, 4), 'f')
+    image.pixels.foreach_get(a.ravel())
+    return a
 
 
-def smooth_out(a, reach=4):
+def smooth_out(a, reach=2):
     for k in (0, 1):
         a = sum(np.roll(a, s, k) for s in range(-reach, reach + 1))
     return a
@@ -196,6 +224,17 @@ def bake(kind, **how):
     bpy.ops.object.bake(type=kind, margin=0, use_clear=False, **how)
 
 
+def shop_colours(colour, shade):
+    """The bear's colours with softened shade, each shifted the way the nearest ones in SHOP are."""
+    seen, paint = np.array([list(bytes.fromhex(h)) for h in SHOP.split()]).reshape(-1, 2, 3).swapaxes(0, 1) / 255
+    c = (colour * shade ** .6).clip(0, 1)
+    c = np.where(c <= .0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - .055)
+    gap = ((c[..., None, :] - seen) ** 2).sum(-1)
+    near = np.exp((gap.min(-1, keepdims=True) - gap) / .02)
+    c = (c + near @ (paint - seen) / near.sum(-1, keepdims=True)).clip(0, 1)
+    return np.where(c <= .04045, c / 12.92, ((c + .055) / 1.055) ** 2.4)
+
+
 def lifted(mesh, height, flat):
     """The mesh swollen by `height`, still facing the way it did, so every texture point looks straight down at its own spot."""
     out, up = mesh.copy(), np.array([n.vector for n in mesh.vertex_normals])
@@ -206,49 +245,47 @@ def lifted(mesh, height, flat):
     return out
 
 
-def take(what, scene, bear, parts, lows, shell_image):
-    """Bakes one kind of picture of every part."""
-    out, scene.cycles.samples = {}, PASSES[what]
-    for part, (size, pieces) in parts.items():
-        shell_image.image = out[part] = picture(size)
-        family = {x for name, (_, _, *details) in pieces.items() for x in (name, *details)}
-        for low, (name, (grid, _, *details)) in zip(lows[part], pieces.items()):
-            seen = {name, *details}
-            seen |= {'Fur ' + x for x in seen}
-            for o in bear:  # the rest of the bear only shades what is being baked
-                o.visible_glossy = o.visible_transmission = o.name in seen
-                o.hide_render = not (o.name in seen or o.name in family and what in ('alone', 'together')
-                                     or what == 'together' and not o.name.startswith('Fur '))
-                if o.name.startswith('Fur '):
-                    o.modifiers[0].show_render = not o.hide_render  # hidden fur would still take a minute to grow
-            snug = low.data
-            low.data = lifted(snug, .03 if np.size(grid) == 2 else SHELL, np.shape(grid) == (1,))
-            low.hide_render = False
-            select(low)
-            bake('COMBINED')
-            low.hide_render = True
-            low.data = snug
-    return {part: pixels(image) for part, image in out.items()}
+def take(what, scene, bear, lows, shell_image):
+    """Bakes one kind of picture of the whole bear."""
+    shell_image.image, scene.cycles.samples = picture(), PASSES[what]
+    for low, (name, (grid, _, *details)) in zip(lows, PIECES.items()):
+        seen = {name, *details}
+        seen |= {'Fur ' + x for x in seen}
+        for o in bear:  # the rest of the bear only shades what is being baked
+            fur = o.name.startswith('Fur ')
+            o.visible_glossy = o.visible_transmission = o.name in seen
+            o.hide_render = o.name not in seen and (fur or what != 'light')
+            if fur:
+                o.modifiers[0].show_render = not o.hide_render  # hidden fur would still take a minute to grow
+        snug = low.data
+        low.data = lifted(snug, .03 if np.size(grid) == 2 else SHELL, np.shape(grid) == (1,))
+        low.hide_render = False
+        select(low)
+        bake('COMBINED')
+        low.hide_render = True
+        low.data = snug
+    return pixels(shell_image.image)
 
 
-def finish(part, lows, looks, pivot, folder, scene):
-    """Joins the pieces of a part and gives it a plain material with its three textures."""
+def finish(lows, looks, folder, scene):
+    """Joins the pieces and gives them a plain material with three textures."""
     select(*lows)
     bpy.ops.object.join()
     o = bpy.context.object
-    o.name = o.data.name = part
+    o.name = o.data.name = NAME
     o.data.set_sharp_from_angle(angle=math.radians(75))
-    size, o.hide_render = len(looks['normal']), False
-    alone, together, colour, normal, rough = (looks[k][..., :3] for k in PASSES)
+    o.hide_render = False
+    light, colour, normal, rough = (looks[k][..., :3] for k in PASSES)
     cover = rough[..., 1:2]
     hit = cover > .25
+    light = smooth_out(light) / smooth_out(colour).clip(1e-4)
     colour, normal, rough = (bleed(x / cover.clip(.25), hit) for x in (colour, normal, rough))
-    light = smooth_out(alone + together) / 2 / smooth_out(looks['colour'][..., :3]).clip(1e-4)  # half the shade other parts cast, so posing shows no black patches
+    colour = shop_colours(colour, bleed(light, hit))
 
     def file(name, a, space, mode):
-        image = bpy.data.images.new(f'{part}_{name}', size, size, alpha=False, float_buffer=True)
+        image = bpy.data.images.new(f'{NAME}_{name}', SIZE, SIZE, alpha=False, float_buffer=True)
         image.colorspace_settings.name = space
-        image.pixels.foreach_set(np.dstack([a, np.ones((size, size))]).astype('f').ravel())
+        image.pixels.foreach_set(np.dstack([a, np.ones((SIZE, SIZE))]).astype('f').ravel())
         path = os.path.join(folder, image.name + '.png')
         scene.render.image_settings.file_format, scene.render.image_settings.color_mode = 'PNG', mode
         image.save_render(path, scene=scene)
@@ -256,22 +293,22 @@ def finish(part, lows, looks, pivot, folder, scene):
 
     def paint(space, normal, colour=None, rough=None):
         def build(n):
-            tex = lambda image, space, **kw: n('ShaderNodeTexImage', image=image, **kw).outputs[0]
-            ins = {'Normal': n('ShaderNodeNormalMap', {'Color': tex(normal, 'Non-Color', interpolation='Closest' if space == 'WORLD' else 'Linear')}, space=space).outputs[0]}
+            tex = lambda image, **kw: n('ShaderNodeTexImage', image=image, **kw).outputs[0]
+            ins = {'Normal': n('ShaderNodeNormalMap', {'Color': tex(normal, interpolation='Closest' if space == 'WORLD' else 'Linear')}, space=space).outputs[0]}
             if colour:
-                ins |= {'Base Color': tex(colour, 'sRGB'), 'Roughness': tex(rough, 'Non-Color')}
+                ins |= {'Base Color': tex(colour), 'Roughness': tex(rough)}
             return n('ShaderNodeBsdfPrincipled', ins).outputs[0]
-        return material(part, build)
+        return material(NAME, build)
 
     # the fur's own direction, turned into the slopes a game engine expects
-    world = bpy.data.images.new('World Normal', size, size, alpha=False, float_buffer=True)
+    world = bpy.data.images.new('World Normal', SIZE, SIZE, alpha=False, float_buffer=True)
     world.colorspace_settings.name = 'Non-Color'
-    world.pixels.foreach_set(np.dstack([normal, np.ones((size, size))]).astype('f').ravel())
+    world.pixels.foreach_set(np.dstack([normal, np.ones((SIZE, SIZE))]).astype('f').ravel())
     o.data.materials.clear()
     o.data.materials.append(paint('WORLD', world))
     nodes = o.data.materials[0].node_tree.nodes
     target = nodes.active = nodes.new('ShaderNodeTexImage')
-    target.image = picture(size)
+    target.image = picture()
     select(o)
     bake('NORMAL', normal_space='TANGENT')
 
@@ -283,43 +320,37 @@ def finish(part, lows, looks, pivot, folder, scene):
     bm.free()
     o.data.set_sharp_from_angle(angle=math.radians(75))
     maps = [file('Normal', bleed(slopes[..., :3], slopes[..., 3:] > 0), 'Non-Color', 'RGB'),
-            file('Color', (colour * bleed(light, hit) * GAIN).clip(0, 1), 'Linear Rec.709', 'RGB'),
-            file('Roughness', rough[..., [0, 0, 0]], 'Non-Color', 'BW')]
+            file('Color', colour, 'Linear Rec.709', 'RGB'),
+            file('Rough', rough[..., [0, 0, 0]], 'Non-Color', 'BW')]
     for image in (maps[0], maps[2]):
         image.colorspace_settings.name = 'Non-Color'
     o.data.materials[0] = paint('TANGENT', *maps)
-    co = np.empty(3 * len(o.data.vertices), 'f')
-    o.data.vertices.foreach_get('co', co)
-    o.data.vertices.foreach_set('co', (co.reshape(-1, 3) - pivot).ravel())
-    o.data.update()
-    o.location = pivot
-    return o
+    o.data.transform(Matrix.Translation((0, 0, -min(v.co.z for v in o.data.vertices))))
+    bpy.context.view_layer.update()
+    o.data.transform(Matrix.Scale(HEIGHT / o.dimensions.z, 4))
 
 
 # ------------------------------------------------------------------ the file
 
 def check(path):
-    """Reads the file back and stops if it breaks one of Studio's rules."""
+    """Reads the file back and stops if it breaks one of the rules for a figure."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=path)
-    meshes = {o.name: o for o in bpy.data.objects}
-    assert set(meshes) == set(PARTS), f'parts in the file: {sorted(meshes)}'
-    points, total = [], 0
-    for name, o in meshes.items():
-        me = o.data
-        me.calc_loop_triangles()
-        total += len(me.loop_triangles)
-        assert len(me.loop_triangles) < 20000, f'{name} has {len(me.loop_triangles)} triangles'
-        edges = np.unique(np.sort([(a, b) for f in me.polygons for a, b in f.edge_keys], axis=1), axis=0, return_counts=True)[1]
-        assert (edges == 2).all(), f'{name} has {(edges != 2).sum()} open edges'
-        uv = np.array([x.vector for x in me.uv_layers[0].uv])
-        assert len(me.uv_layers) == 1 and uv.min() >= 0 and uv.max() <= 1, f'{name} has texture coordinates outside 0-1'
-        textures = [n.image for n in me.materials[0].node_tree.nodes if n.type == 'TEX_IMAGE']
-        assert len(me.materials) == 1 and len(textures) == 3 and all(i.size[0] for i in textures), f'{name} has {len(textures)} textures'
-        points += [o.matrix_world @ v.co for v in me.vertices]
-    size = np.ptp(np.array(points), 0)
-    assert abs(size[2] - 5.8) < .1, f'wrong height: {size[2]:.2f}'
-    print(f'saved {path}: {len(meshes)} parts, {total} triangles, {size[2]:.1f} studs tall, {os.path.getsize(path) / 1e6:.1f} MB')
+    assert [o.type for o in bpy.data.objects] == ['MESH'], f'not one single mesh: {list(bpy.data.objects)}'
+    o = bpy.data.objects[0]
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    bm.transform(o.matrix_world)
+    total, size = len(bm.faces), np.ptp([v.co for v in bm.verts], 0)
+    assert total < 20000 and all(len(f.verts) == 3 for f in bm.faces), f'{total} faces, or not all of them triangles'
+    assert all(e.is_manifold for e in bm.edges), f'{sum(not e.is_manifold for e in bm.edges)} open edges'
+    assert min(f.calc_area() for f in bm.faces) > 1e-7, f'{sum(f.calc_area() <= 1e-7 for f in bm.faces)} slivers'
+    uv = np.array([x.vector for x in o.data.uv_layers[0].uv])
+    assert len(o.data.uv_layers) == 1 and uv.min() >= 0 and uv.max() <= 1, 'texture coordinates outside 0-1'
+    textures = [n.image for n in o.data.materials[0].node_tree.nodes if n.type == 'TEX_IMAGE']
+    assert len(o.data.materials) == 1 and sorted(i.size[0] for i in textures) == [SIZE] * 3, f'textures: {textures}'
+    assert abs(size[2] - HEIGHT) < .001 and size[0] < 1.9, f'wrong size: {size}'
+    print(f'saved {path}: {total} triangles, {" x ".join(f"{s:.3f}" for s in size)} studs, {os.path.getsize(path) / 1e6:.1f} MB')
 
 
 def main():
@@ -344,23 +375,20 @@ def main():
     shell = material('Shell', lambda n: n('ShaderNodeBsdfRefraction', {'Color': (1, 1, 1, 1), 'Roughness': 0., 'IOR': 1.}).outputs[0])
     shell_image = shell.node_tree.nodes.new('ShaderNodeTexImage')
     shell.node_tree.nodes.active = shell_image
-    pivots = {part: np.array(bpy.data.objects[next(iter(pieces))].matrix_world.translation) for part, (_, pieces) in PARTS.items()}
-    lows = {part: make_pieces(pieces, size, shell, scene.collection) for part, (size, pieces) in PARTS.items()}
+    lows = make_pieces(shell, scene.collection)
 
     looks = {}
     for what in PASSES:
-        if what not in ('alone', 'together'):
+        if what != 'light':
             show(what)
-        looks[what] = take(what, scene, bear, PARTS, lows, shell_image)
+        looks[what] = take(what, scene, bear, lows, shell_image)
         print('baked', what, flush=True)
 
     bpy.data.batch_remove(bear)
-    bpy.data.orphans_purge(do_recursive=True)  # frees the names Head and Body
     with tempfile.TemporaryDirectory() as folder:
-        parts = [finish(part, lows[part], {k: v[part] for k, v in looks.items()}, pivots[part], folder, scene) for part in PARTS]
-        select(*parts)
-        bpy.ops.export_scene.fbx(filepath=OUT, use_selection=True, object_types={'MESH'}, apply_scale_options='FBX_SCALE_UNITS', axis_forward='Z',
-                                 axis_up='Y', bake_space_transform=True, bake_anim=False, path_mode='COPY', embed_textures=True)
+        finish(lows, looks, folder, scene)
+        bpy.ops.export_scene.fbx(filepath=OUT, use_selection=True, object_types={'MESH'}, apply_scale_options='FBX_SCALE_ALL', axis_forward='-Z', axis_up='Y',
+                                 mesh_smooth_type='FACE', bake_space_transform=True, bake_anim=False, path_mode='COPY', embed_textures=True)
     check(OUT)
 
 
