@@ -651,11 +651,13 @@ def make_patches(mat, plush, sewn, detail):
     out['Heart Stitches'] = add('Heart Stitches', *tubes(whips + running, .0145), mat['Cream Thread'], detail)
 
     # belly seam, stitch by stitch as in the reference (tops and bottoms measured)
-    fr = Frame(body, (0, -1.6, 0), (0, -1, 0))
+    def across(origin, direction):  # rests on both sides of the seam's groove, whose walls would twist the thread
+        return np.mean([body(origin + np.array([x, 0, 0]), direction) for x in (-.05, .05)], 0)
+    fr = Frame(across, (0, -1.6, 0), (0, -1, 0))
     seams = [(2.22, 2.08), (2.01, 1.86), (1.77, 1.61), (1.45, 1.33), (1.31, 1.20), (1.06, .90), (.82, .74), (.67, .56), (.54, .45)]
     wob = rng.normal(0, .008, (len(seams), 2))
-    out['Belly Stitches'] = add('Belly Stitches', *tubes([fr.stitch((w[0], a + .03), (w[1], b + .03), .05, .02)
-        for (a, b), w in zip(seams, wob)], .024), mat['Brown Thread'], detail)
+    out['Belly Stitches'] = add('Belly Stitches', *tubes([fr.stitch((w[0], a + .03), (w[1], b + .03), .016, .02)
+        for (a, b), w in zip(seams, wob)], .022), mat['Brown Thread'], detail)
     return out
 
 
